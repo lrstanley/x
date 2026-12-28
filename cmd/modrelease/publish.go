@@ -127,8 +127,7 @@ const proxyAttempts = 12
 // able to fetch is only a warning, because a private repo can't be checked this
 // way, and a release that's out is out. It reports whether every check finished.
 func (r *release) verify(ctx context.Context, p *plan, tmp string) (complete bool, err error) {
-	direct := r.compareHashes(ctx, p, tmp, "direct", 1, append(r.hermeticEnv(),
-		"GOPROXY=direct", "GOPRIVATE=", "GONOPROXY=", "GONOSUMDB="+p.prefix))
+	direct := r.compareHashes(ctx, p, tmp, "direct", 1, append(r.hermeticEnv(), directEnv(p.noSumDB())...))
 	if !direct.fetched {
 		r.linef("%s", styleFaint.Render("the proxy wasn't checked, because a repo that can't be fetched directly is probably private"))
 		return false, direct.err
@@ -137,12 +136,24 @@ func (r *release) verify(ctx context.Context, p *plan, tmp string) (complete boo
 		return true, direct.err
 	}
 	proxy := r.compareHashes(ctx, p, tmp, "proxy", proxyAttempts, []string{
-		"GOPROXY=" + r.publicProxy, "GOPRIVATE=", "GONOPROXY=none", "GONOSUMDB=",
+		"GOPROXY=" + r.publicProxy, "GONOPROXY=none", "GONOSUMDB=",
 	})
 	if !proxy.fetched {
 		r.linef("%s", styleFaint.Render("the direct check is what counts: the proxy can keep answering not found for a while after a release"))
 	}
 	return proxy.fetched, errors.Join(direct.err, proxy.err)
+}
+
+// directEnv makes the go command fetch modules straight from git, without the
+// checksum database for those that match noSumDB.
+func directEnv(noSumDB string) []string {
+	return []string{"GOPROXY=direct", "GONOPROXY=", "GONOSUMDB=" + noSumDB}
+}
+
+// isolatedEnv makes the go command ignore any workspace and GOPRIVATE, and use a
+// module cache of its own in dir.
+func isolatedEnv(dir string) []string {
+	return []string{"GOWORK=off", "GOPRIVATE=", "GOFLAGS=-modcacherw", "GOMODCACHE=" + filepath.Join(dir, "modcache")}
 }
 
 // hashResult is the outcome of comparing one source of modules with the plan.
@@ -159,7 +170,7 @@ func (r *release) compareHashes(ctx context.Context, p *plan, tmp, label string,
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return hashResult{err: err}
 	}
-	env = append(env, "GOWORK=off", "GOFLAGS=-modcacherw", "GOMODCACHE="+filepath.Join(dir, "modcache"))
+	env = append(env, isolatedEnv(dir)...)
 	r.linef("%s", styleBold.Render(label+":"))
 
 	result := hashResult{fetched: true}

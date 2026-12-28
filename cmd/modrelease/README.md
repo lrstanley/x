@@ -36,6 +36,17 @@ Every module tracked by git is released, except those in a directory starting wi
 `_` or `.`, those in `testdata`, and those named by `--skip` or `$MODRELEASE_SKIP`.
 All of them get a tag, even if only their requirements changed.
 
+A module's path has to be the root module's path plus its directory, or a vanity path
+that leads to its directory. That takes a `go-import` meta tag with a subdirectory, which
+Go 1.25 and later read:
+
+```html
+<meta name="go-import" content="example.com/other git https://github.com/example/mod other">
+```
+
+`modrelease` asks the `go` command to resolve a path like that at the commit being
+released, so the tag has to be live before the release.
+
 A module that isn't released, but replaces a released module with its directory, like
 an `_examples` module with `replace example.com/mod => ../`, builds against the new
 `go.mod` of that module, so it would need `go mod tidy` once the release is out. It's

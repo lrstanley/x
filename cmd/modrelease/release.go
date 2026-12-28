@@ -20,6 +20,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/google/go-github/v93/github"
+	"golang.org/x/mod/module"
 )
 
 const (
@@ -75,6 +76,19 @@ type plan struct {
 	api                *github.Client // Starts runs and creates the release, if there are any.
 	notes              string         // The GitHub release's notes, with --github-release.
 	notesWarning       string         // What's missing from notes, or "".
+}
+
+// noSumDB returns the GONOSUMDB patterns for the modules being released, since the
+// checksum database doesn't know their new versions. A pattern covers the paths
+// below it, so only modules outside of the repository's path need their own.
+func (p *plan) noSumDB() string {
+	patterns := []string{p.prefix}
+	for _, m := range p.modules {
+		if !module.MatchPrefixPatterns(p.prefix, m.path) {
+			patterns = append(patterns, m.path)
+		}
+	}
+	return strings.Join(patterns, ",")
 }
 
 // run does the release, up to and including the rehearsal unless --apply is set.

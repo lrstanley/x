@@ -312,6 +312,78 @@ func TestPublishedModulesBuildWithoutAWorkspace(t *testing.T) {
 	}
 }
 
+const vanityModule = "vanity.example.invalid/petals"
+
+// serveVanity moves reel to a vanity path, and answers the go command's requests
+// for go-import meta tags with one that has the given fields after the path.
+func (f *fixture) serveVanity(fields string) {
+	f.t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `<html><head><meta name="go-import" content="%s %s"></head></html>`, vanityModule, fields)
+	}))
+	f.t.Cleanup(srv.Close)
+	// The host doesn't exist, so https fails, and http goes to the server.
+	f.t.Setenv("GOINSECURE", vanityModule)
+	f.t.Setenv("HTTP_PROXY", srv.URL)
+	f.t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	f.t.Setenv("NO_PROXY", "")
+
+	reel := fixtureModule + "/reel"
+	for _, name := range []string{"go.mod", "root.go", "reel/go.mod", "cmd/app/go.mod", "cmd/app/main.go"} {
+		data, err := os.ReadFile(filepath.Join(f.repo, filepath.FromSlash(name)))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		f.writeRepo(name, strings.ReplaceAll(string(data), reel, vanityModule))
+	}
+	f.commitAndPush("move reel to a vanity path")
+}
+
+func TestVanityPath(t *testing.T) {
+	f := newFixture(t)
+	f.serveVanity("git https://" + fixtureModule + " reel")
+
+	out := f.mustRun(Flags{Bump: "v0.1.0", Apply: true})
+	assertContains(t, out, "match    reel")
+	assertContains(t, out, "Released v0.1.0.")
+	want := []string{"cmd/app/v0.1.0", "reel/v0.1.0", "v0.1.0"}
+	if got := f.remoteTagNames(); !slices.Equal(got, want) {
+		t.Errorf("remote tags: got %v, want %v", got, want)
+	}
+	assertContains(t, f.git("show", "HEAD:go.mod"), vanityModule+" v0.1.0")
+}
+
+func TestVanityPathThatLeadsElsewhere(t *testing.T) {
+	for name, fields := range map[string]string{
+		"no directory":    "git https://" + fixtureModule,
+		"wrong directory": "git https://" + fixtureModule + " cmd/app",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.serveVanity(fields)
+			before := f.state()
+
+			out, err := f.run(Flags{Bump: "v0.1.0", Apply: true})
+			if !errors.Is(err, errReported) {
+				t.Fatalf("got error %v, want the checks to fail\n%s", err, out)
+			}
+			assertContains(t, out, "reel: module path "+vanityModule+" can't be fetched from this directory: ")
+			if after := f.state(); after != before {
+				t.Errorf("state changed:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestNoSumDB(t *testing.T) {
+	p := &plan{prefix: "example.com/mod", modules: []*goModule{
+		{path: "example.com/mod"}, {path: "example.com/mod/sub"}, {path: "example.com/other"},
+	}}
+	if got, want := p.noSumDB(), "example.com/mod,example.com/other"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // writeDependent makes _examples build against the root and reel from their
 // directories, the way examples often do.
 func (f *fixture) writeDependent() {

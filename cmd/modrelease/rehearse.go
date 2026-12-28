@@ -113,15 +113,11 @@ func (r *release) rehearsalEnv(ctx context.Context, p *plan, tmp, proxy string) 
 	for _, m := range p.modules {
 		paths = append(paths, m.path)
 	}
-	return []string{
-		"GOWORK=off",
-		"GOFLAGS=-modcacherw",
-		"GOMODCACHE=" + filepath.Join(tmp, "modcache"),
-		"GOPROXY=" + fileURL(proxy) + "," + goenv["GOPROXY"],
-		"GOPRIVATE=",
-		"GONOPROXY=" + cmp.Or(withoutPatterns(goenv["GONOPROXY"], paths), "none"),
-		"GONOSUMDB=" + strings.Trim(withoutPatterns(goenv["GONOSUMDB"], paths)+","+p.prefix, ","),
-	}, nil
+	return append(isolatedEnv(tmp),
+		"GOPROXY="+fileURL(proxy)+","+goenv["GOPROXY"],
+		"GONOPROXY="+cmp.Or(withoutPatterns(goenv["GONOPROXY"], paths), "none"),
+		"GONOSUMDB="+strings.Trim(withoutPatterns(goenv["GONOSUMDB"], paths)+","+p.noSumDB(), ","),
+	), nil
 }
 
 // fileURL returns the file:// URL of an absolute path, which may hold characters

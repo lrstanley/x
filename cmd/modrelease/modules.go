@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -66,7 +67,7 @@ func tagFor(dir, version string) string {
 // that aren't released but replace a released module with its directory, since
 // the release changes what they build against. And it returns the repository's
 // module path, and everything about the modules that stops a release.
-func (r *release) discover(ctx context.Context, root, version string) (mods, dependents []*goModule, skipped []skippedModule, prefix string, problems []string) {
+func (r *release) discover(ctx context.Context, root, head, version string) (mods, dependents []*goModule, skipped []skippedModule, prefix string, problems []string) {
 	rootMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
 		return nil, nil, nil, "", []string{"there's no go.mod at the repository root, and the version comes from its tags"}
@@ -129,9 +130,12 @@ func (r *release) discover(ctx context.Context, root, version string) (mods, dep
 		}
 		want := path.Join(prefix, dir) + major
 		if modPath != want {
-			problems = append(problems, fmt.Sprintf("%s: module path %s can't be fetched from this directory, "+
-				"it should be %s. Fix the path, or use --skip", dir, modPath, want))
-			continue
+			if err = r.checkVanityPath(ctx, modPath, dir, head); err != nil {
+				problems = append(problems, fmt.Sprintf("%s: module path %s can't be fetched from this directory: %v. "+
+					"It should be %s, or have a go-import meta tag that names this repository and directory. "+
+					"Fix the path or the tag, or use --skip", dir, modPath, err, want))
+				continue
+			}
 		}
 
 		m := &goModule{dir: dir, path: modPath, tag: tagFor(dir, version)}
@@ -160,6 +164,32 @@ func (r *release) discover(ctx context.Context, root, version string) (mods, dep
 		problems = append(problems, "dependency cycle between modules: "+strings.Join(cycle, ", "))
 	}
 	return ordered, dependents, skipped, prefix, problems
+}
+
+// checkVanityPath checks that a module path that doesn't follow from its directory
+// still leads there, because of a go-import meta tag with a subdirectory. It asks
+// the go command, so it finds what a consumer would. The commit has to be pushed.
+func (r *release) checkVanityPath(ctx context.Context, modPath, dir, head string) error {
+	tmp, err := os.MkdirTemp("", "modrelease-path-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	out, err := r.cmdRun(ctx, tmp, append(directEnv(modPath), isolatedEnv(tmp)...), "go", "list", "-m", "-json", modPath+"@"+head)
+	if err != nil {
+		return errors.New(tailLines(err.Error(), 1))
+	}
+	var got struct {
+		Origin struct{ Hash, Subdir string }
+	}
+	if err = json.Unmarshal([]byte(out), &got); err != nil {
+		return fmt.Errorf("parsing go list: %w", err)
+	}
+	if got.Origin.Hash != head || got.Origin.Subdir != dir {
+		return fmt.Errorf("it leads to directory %q at commit %s", got.Origin.Subdir, got.Origin.Hash)
+	}
+	return nil
 }
 
 // linkSiblings sets the released siblings a module requires, and returns the
